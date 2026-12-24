@@ -8,6 +8,8 @@ const IN_NAME: i32 = 30;
 const FILLS_NAME: usize = 80;
 /// One point off per this many characters of path.
 const LETTERS_PER_PENALTY: usize = 5;
+/// Off for a path with a hidden file or folder in it.
+const HIDDEN: i32 = 20;
 
 /// Fuzzy score of `query` against `path`, or `None` if it doesn't match.
 /// Both must be lowercase.
@@ -23,8 +25,11 @@ pub fn score(query: &str, path: &str) -> Option<i32> {
         None => fit(query, path)?,
     };
 
-    let penalty = path.chars().count() / LETTERS_PER_PENALTY;
-    Some(points - penalty as i32)
+    let mut penalty = (path.chars().count() / LETTERS_PER_PENALTY) as i32;
+    if path.split('/').any(|part| part.starts_with('.')) {
+        penalty += HIDDEN;
+    }
+    Some(points - penalty)
 }
 
 /// Greedy in-order match of `query` in `text`.
@@ -99,6 +104,21 @@ mod tests {
     #[test]
     fn filling_more_of_the_name_wins() {
         assert!(score("fndr", "code/finder") > score("fndr", "docs/fn.drop.html"));
+    }
+
+    #[test]
+    fn visible_path_beats_hidden_one() {
+        assert!(score("fndr", "desktop/programming/finder") > score("fndr", ".cache/finder"));
+    }
+
+    #[test]
+    fn hidden_paths_still_match() {
+        assert!(score("fish", ".config/fish").is_some());
+    }
+
+    #[test]
+    fn dot_inside_a_name_is_not_hidden() {
+        assert!(score("notes", "docs/notes.txt") > score("notes", "docs/.notes.txt"));
     }
 
     #[test]

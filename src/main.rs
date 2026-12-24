@@ -32,9 +32,11 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        [command, query] if command == "list" => list(&query.to_lowercase(), &home),
+        [command, query] if command == "list" => list(query, &home),
+        [command, query] if command == "jump" => jump(query, &home),
         _ => {
             eprintln!("usage: finder list <query>");
+            eprintln!("       finder jump <query>");
             eprintln!("       finder index");
             std::process::exit(2);
         }
@@ -64,39 +66,56 @@ fn refresh_in_background() -> io::Result<()> {
     Ok(())
 }
 
-/// Prints the paths matching `query`, which must be lowercase.
-fn list(query: &str, home: &Path) {
-    let load_start = Instant::now();
-    let paths = match index::load(&home.join(INDEX_FILE)) {
-        Ok(paths) => {
-            eprintln!("load:   {:.1?} ({} paths)", load_start.elapsed(), paths.len());
-            paths
+fn refresh_if_stale(home: &Path) {
+    if index::is_stale(&home.join(INDEX_FILE)) {
+        if let Err(error) = refresh_in_background() {
+            eprintln!("finder: can't refresh the index: {error}");
         }
-        Err(_) => {
-            let paths = timed_scan(home);
-            // The search still works without an index, so only warn.
-            if let Err(error) = save_index(&paths, home) {
-                eprintln!("finder: can't save the index: {error}");
-            }
-            paths
-        }
-    };
+    }
+}
 
-    let search_start = Instant::now();
+/// Loads the index, or scans and saves a new one if it can't be read.
+fn load_paths(home: &Path) -> Vec<PathBuf> {
+    if let Ok(paths) = index::load(&home.join(INDEX_FILE)) {
+        return paths;
+    }
+
+    let paths = timed_scan(home);
+    // The search still works without an index, so only warn.
+    if let Err(error) = save_index(&paths, home) {
+        eprintln!("finder: can't save the index: {error}");
+    }
+    paths
+}
+
+/// Returns the paths matching `query`, best first, then alphabetical.
+fn search(query: &str, paths: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
+    // Gaps are allowed anywhere, so spaces only separate words.
+    let query = query.to_lowercase().replace(' ', "");
     let mut results: Vec<(i32, PathBuf)> = paths
         .into_iter()
         .filter_map(|path| {
-            let points = score::score(query, &searchable(&path, home))?;
+            let points = score::score(&query, &searchable(&path, home))?;
             Some((points, path))
         })
         .collect();
 
-    // Best score first, then alphabetical.
     results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    results.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Prints every match.
+fn list(query: &str, home: &Path) {
+    let load_start = Instant::now();
+    let paths = load_paths(home);
+    eprintln!("load:   {:.1?} ({} paths)", load_start.elapsed(), paths.len());
+
+    let search_start = Instant::now();
+    let results = search(query, paths, home);
     let search_time = search_start.elapsed();
 
     let mut out = BufWriter::new(io::stdout().lock());
-    for (_, path) in &results {
+    for path in &results {
         // stdout may close early, e.g. `finder | head`.
         if writeln!(out, "{}", path.display()).is_err() {
             break;
@@ -105,10 +124,20 @@ fn list(query: &str, home: &Path) {
     drop(out); // flush before printing times
 
     eprintln!("search: {search_time:.1?} ({} matches)", results.len());
+    refresh_if_stale(home);
+}
 
-    if index::is_stale(&home.join(INDEX_FILE)) {
-        if let Err(error) = refresh_in_background() {
-            eprintln!("finder: can't refresh the index: {error}");
+/// Prints the best matching folder that still exists.
+fn jump(query: &str, home: &Path) {
+    let results = search(query, load_paths(home), home);
+    let folder = results.iter().find(|path| path.is_dir());
+    refresh_if_stale(home);
+
+    match folder {
+        Some(folder) => println!("{}", folder.display()),
+        None => {
+            eprintln!("finder: no folder matches '{query}'");
+            std::process::exit(1);
         }
     }
 }

@@ -1,5 +1,6 @@
 mod index;
 mod score;
+mod visits;
 
 use std::env;
 use std::fs;
@@ -7,13 +8,19 @@ use std::io::{self, BufWriter, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Folder names to skip at any depth.
-const SKIP: [&str; 3] = [".git", "node_modules", "Library"];
+const SKIP: [&str; 4] = [".git", "node_modules", "target", "Library"];
+
+/// How many folders to offer as completions.
+const SUGGESTIONS: usize = 8;
 
 /// Where the index is saved, relative to the home folder.
 const INDEX_FILE: &str = ".cache/finder/paths";
+
+/// Where visits are saved, relative to the home folder.
+const VISITS_FILE: &str = ".local/share/finder/visits";
 
 fn main() {
     let home = match env::var_os("HOME") {
@@ -34,13 +41,34 @@ fn main() {
         }
         [command, query] if command == "list" => list(query, &home),
         [command, query] if command == "jump" => jump(query, &home),
+        [command, query] if command == "folders" => {
+            for folder in best_folders(query, &home, SUGGESTIONS) {
+                println!("{}", folder.display());
+            }
+        }
+        [command, folder] if command == "visit" => {
+            let file = home.join(VISITS_FILE);
+            if let Err(error) = visits::record(Path::new(folder), now(), &file) {
+                eprintln!("finder: can't save the visit: {error}");
+                std::process::exit(1);
+            }
+        }
         _ => {
             eprintln!("usage: finder list <query>");
             eprintln!("       finder jump <query>");
+            eprintln!("       finder folders <query>");
+            eprintln!("       finder visit <folder>");
             eprintln!("       finder index");
             std::process::exit(2);
         }
     }
+}
+
+/// Seconds since 1970.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
 }
 
 fn timed_scan(home: &Path) -> Vec<PathBuf> {
@@ -92,11 +120,13 @@ fn load_paths(home: &Path) -> Vec<PathBuf> {
 fn search(query: &str, paths: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
     // Gaps are allowed anywhere, so spaces only separate words.
     let query = query.to_lowercase().replace(' ', "");
+    let bonuses = visits::bonuses(now(), &home.join(VISITS_FILE));
     let mut results: Vec<(i32, PathBuf)> = paths
         .into_iter()
         .filter_map(|path| {
             let points = score::score(&query, &searchable(&path, home))?;
-            Some((points, path))
+            let bonus = bonuses.get(&path).unwrap_or(&0);
+            Some((points + bonus, path))
         })
         .collect();
 
@@ -127,13 +157,20 @@ fn list(query: &str, home: &Path) {
     refresh_if_stale(home);
 }
 
-/// Prints the best matching folder that still exists.
-fn jump(query: &str, home: &Path) {
-    let results = search(query, load_paths(home), home);
-    let folder = results.iter().find(|path| path.is_dir());
+/// Returns up to `limit` matching folders that still exist, best first.
+fn best_folders(query: &str, home: &Path, limit: usize) -> Vec<PathBuf> {
+    let folders = search(query, load_paths(home), home)
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .take(limit)
+        .collect();
     refresh_if_stale(home);
+    folders
+}
 
-    match folder {
+/// Prints the best matching folder.
+fn jump(query: &str, home: &Path) {
+    match best_folders(query, home, 1).first() {
         Some(folder) => println!("{}", folder.display()),
         None => {
             eprintln!("finder: no folder matches '{query}'");

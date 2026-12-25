@@ -1,4 +1,5 @@
 mod index;
+mod options;
 mod score;
 mod visits;
 
@@ -10,11 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use options::Options;
+
 /// Folder names to skip at any depth.
 const SKIP: [&str; 4] = [".git", "node_modules", "target", "Library"];
 
-/// How many folders to offer as completions.
-const SUGGESTIONS: usize = 8;
+const USAGE: &str = "\
+usage: finder search [--files | --folders] [--limit <n>] [--times] <query>
+       finder index
+       finder visit <folder>";
 
 /// Where the index is saved, relative to the home folder.
 const INDEX_FILE: &str = ".cache/finder/paths";
@@ -39,13 +44,10 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        [command, query] if command == "list" => list(query, &home),
-        [command, query] if command == "jump" => jump(query, &home),
-        [command, query] if command == "folders" => {
-            for folder in best_folders(query, &home, SUGGESTIONS) {
-                println!("{}", folder.display());
-            }
-        }
+        [command, rest @ ..] if command == "search" => match options::parse(rest) {
+            Some(options) => search(&options, &home),
+            None => exit_with_usage(),
+        },
         [command, folder] if command == "visit" => {
             let file = home.join(VISITS_FILE);
             if let Err(error) = visits::record(Path::new(folder), now(), &file) {
@@ -53,15 +55,13 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        _ => {
-            eprintln!("usage: finder list <query>");
-            eprintln!("       finder jump <query>");
-            eprintln!("       finder folders <query>");
-            eprintln!("       finder visit <folder>");
-            eprintln!("       finder index");
-            std::process::exit(2);
-        }
+        _ => exit_with_usage(),
     }
+}
+
+fn exit_with_usage() -> ! {
+    eprintln!("{USAGE}");
+    std::process::exit(2);
 }
 
 /// Seconds since 1970.
@@ -117,7 +117,7 @@ fn load_paths(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Returns the paths matching `query`, best first, then alphabetical.
-fn search(query: &str, paths: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
+fn rank(query: &str, paths: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
     // Gaps are allowed anywhere, so spaces only separate words.
     let query = query.to_lowercase().replace(' ', "");
     let bonuses = visits::bonuses(now(), &home.join(VISITS_FILE));
@@ -134,14 +134,19 @@ fn search(query: &str, paths: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
     results.into_iter().map(|(_, path)| path).collect()
 }
 
-/// Prints every match.
-fn list(query: &str, home: &Path) {
+/// Prints the matches that fit `options`, best first.
+fn search(options: &Options, home: &Path) {
     let load_start = Instant::now();
     let paths = load_paths(home);
-    eprintln!("load:   {:.1?} ({} paths)", load_start.elapsed(), paths.len());
+    let load_time = load_start.elapsed();
+    let loaded = paths.len();
 
     let search_start = Instant::now();
-    let results = search(query, paths, home);
+    let results: Vec<PathBuf> = rank(&options.query, paths, home)
+        .into_iter()
+        .filter(|path| options.kind.accepts(path))
+        .take(options.limit)
+        .collect();
     let search_time = search_start.elapsed();
 
     let mut out = BufWriter::new(io::stdout().lock());
@@ -153,29 +158,15 @@ fn list(query: &str, home: &Path) {
     }
     drop(out); // flush before printing times
 
-    eprintln!("search: {search_time:.1?} ({} matches)", results.len());
+    if options.times {
+        eprintln!("load:   {load_time:.1?} ({loaded} paths)");
+        eprintln!("search: {search_time:.1?} ({} results)", results.len());
+    }
     refresh_if_stale(home);
-}
 
-/// Returns up to `limit` matching folders that still exist, best first.
-fn best_folders(query: &str, home: &Path, limit: usize) -> Vec<PathBuf> {
-    let folders = search(query, load_paths(home), home)
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .take(limit)
-        .collect();
-    refresh_if_stale(home);
-    folders
-}
-
-/// Prints the best matching folder.
-fn jump(query: &str, home: &Path) {
-    match best_folders(query, home, 1).first() {
-        Some(folder) => println!("{}", folder.display()),
-        None => {
-            eprintln!("finder: no folder matches '{query}'");
-            std::process::exit(1);
-        }
+    if results.is_empty() {
+        eprintln!("finder: nothing matches '{}'", options.query);
+        std::process::exit(1);
     }
 }
 

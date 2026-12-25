@@ -10,6 +10,6 @@ function f --description 'Jump to the best matching folder'
         return
     end
 
-    set -l folder (finder jump "$argv" | string collect)
+    set -l folder (finder search --folders --limit 1 -- $argv | string collect)
     and cd $folder
 end

@@ -1,8 +1,10 @@
 mod index;
 mod options;
+mod project;
 mod score;
 mod visits;
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -17,7 +19,7 @@ use options::Options;
 const SKIP: [&str; 4] = [".git", "node_modules", "target", "Library"];
 
 const USAGE: &str = "\
-usage: finder search [--files | --folders] [--limit <n>] [--times] <query>
+usage: finder search [--files | --folders] [--project] [--limit <n>] [--times] <query>
        finder index
        finder visit <folder>";
 
@@ -117,14 +119,18 @@ fn load_paths(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Returns the paths matching `query`, best first, then alphabetical.
-fn rank(query: &str, paths: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
+fn rank(
+    query: &str,
+    paths: Vec<PathBuf>,
+    root: &Path,
+    bonuses: &HashMap<PathBuf, i32>,
+) -> Vec<PathBuf> {
     // Gaps are allowed anywhere, so spaces only separate words.
     let query = query.to_lowercase().replace(' ', "");
-    let bonuses = visits::bonuses(now(), &home.join(VISITS_FILE));
     let mut results: Vec<(i32, PathBuf)> = paths
         .into_iter()
         .filter_map(|path| {
-            let points = score::score(&query, &searchable(&path, home))?;
+            let points = score::score(&query, &searchable(&path, root))?;
             let bonus = bonuses.get(&path).unwrap_or(&0);
             Some((points + bonus, path))
         })
@@ -134,15 +140,31 @@ fn rank(query: &str, paths: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
     results.into_iter().map(|(_, path)| path).collect()
 }
 
+/// Returns the top of the current git project, or exits if there isn't one.
+fn current_project() -> PathBuf {
+    let folder = env::current_dir().unwrap_or_default();
+    project::root(&folder).unwrap_or_else(|| {
+        eprintln!("finder: not in a git project");
+        std::process::exit(1);
+    })
+}
+
 /// Prints the matches that fit `options`, best first.
 fn search(options: &Options, home: &Path) {
     let load_start = Instant::now();
-    let paths = load_paths(home);
+    let (root, paths) = if options.project {
+        let root = current_project();
+        let paths = scan(&root);
+        (root, paths)
+    } else {
+        (home.to_path_buf(), load_paths(home))
+    };
     let load_time = load_start.elapsed();
     let loaded = paths.len();
 
     let search_start = Instant::now();
-    let results: Vec<PathBuf> = rank(&options.query, paths, home)
+    let bonuses = visits::bonuses(now(), &home.join(VISITS_FILE));
+    let results: Vec<PathBuf> = rank(&options.query, paths, &root, &bonuses)
         .into_iter()
         .filter(|path| options.kind.accepts(path))
         .take(options.limit)
@@ -162,7 +184,9 @@ fn search(options: &Options, home: &Path) {
         eprintln!("load:   {load_time:.1?} ({loaded} paths)");
         eprintln!("search: {search_time:.1?} ({} results)", results.len());
     }
-    refresh_if_stale(home);
+    if !options.project {
+        refresh_if_stale(home);
+    }
 
     if results.is_empty() {
         eprintln!("finder: nothing matches '{}'", options.query);
@@ -170,10 +194,10 @@ fn search(options: &Options, home: &Path) {
     }
 }
 
-/// Lowercase path relative to `home`.
-fn searchable(path: &Path, home: &Path) -> String {
-    let below_home = path.strip_prefix(home).unwrap_or(path);
-    below_home.to_string_lossy().to_lowercase()
+/// Lowercase path relative to `root`.
+fn searchable(path: &Path, root: &Path) -> String {
+    let below_root = path.strip_prefix(root).unwrap_or(path);
+    below_root.to_string_lossy().to_lowercase()
 }
 
 /// Lists all files and folders under `root`, ignoring unreadable ones.

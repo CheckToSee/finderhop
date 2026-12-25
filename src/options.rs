@@ -21,6 +21,7 @@ impl Kind {
 #[derive(Debug, PartialEq)]
 pub struct Options {
     pub kind: Kind,
+    pub project: bool,
     pub limit: usize,
     pub times: bool,
     pub query: String,
@@ -30,6 +31,7 @@ pub struct Options {
 pub fn parse(args: &[String]) -> Option<Options> {
     let mut options = Options {
         kind: Kind::Any,
+        project: false,
         limit: usize::MAX,
         times: false,
         query: String::new(),
@@ -41,6 +43,7 @@ pub fn parse(args: &[String]) -> Option<Options> {
         match arg {
             "--files" => options.kind = Kind::Files,
             "--folders" => options.kind = Kind::Folders,
+            "--project" => options.project = true,
             "--limit" => options.limit = args.next()?.parse().ok()?,
             "--times" => options.times = true,
             // Everything after `--` is part of the query.
@@ -72,6 +75,7 @@ mod tests {
         assert_eq!(options.query, "my notes");
         assert_eq!(options.kind, Kind::Any);
         assert_eq!(options.limit, usize::MAX);
+        assert!(!options.project);
         assert!(!options.times);
     }
 
@@ -81,6 +85,13 @@ mod tests {
         let after = parse_words(&["notes", "--limit", "8", "--folders"]);
         assert!(before.is_some());
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn project_combines_with_other_flags() {
+        let options = parse_words(&["--project", "--files", "notes"]).unwrap();
+        assert!(options.project);
+        assert_eq!(options.kind, Kind::Files);
     }
 
     #[test]

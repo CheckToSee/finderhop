@@ -1,4 +1,4 @@
-# fndrhop
+# finderhop
 
 A fast fuzzy finder for files and folders on macOS, written in Rust for the
 fish shell. Type a few letters of a name to jump to a folder, open a file in
@@ -33,8 +33,8 @@ You need macOS, [Rust](https://rustup.rs), [fish](https://fishshell.com) and
 Vim. In fish:
 
 ```fish
-git clone https://github.com/CheckToSee/fndrhop.git
-cd fndrhop
+git clone https://github.com/CheckToSee/finderhop.git
+cd finderhop
 cargo install --path .
 fish_add_path ~/.cargo/bin
 

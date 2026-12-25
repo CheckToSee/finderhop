@@ -84,7 +84,7 @@ finder search --files --limit 5 notes
 ## Uninstall
 
 ```fish
-cargo uninstall finder
+cargo uninstall finderhop
 rm ~/.config/fish/functions/f.fish ~/.config/fish/conf.d/finder.fish
 rm -r ~/.cache/finder ~/.local/share/finder
 ```

@@ -1,6 +1,10 @@
 [package]
-name = "finder"
+name = "finderhop"
 version = "0.1.0"
 edition = "2021"
+
+[[bin]]
+name = "finder"
+path = "src/main.rs"
 
 [dependencies]
